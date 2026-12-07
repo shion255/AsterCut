@@ -2577,6 +2577,15 @@ internal sealed partial class MainForm
                 // プレーヤーによっては再生が引っかかる。そこで音声も映像に合わせる。
                 (audioStartMs, audioLengthMs) = AdjustLosslessAudioPacketIndexRangeMs(startMs, endMs, audios[0], contentStartMs, videoLengthMs, range.Value.FrameDurationMs);
             }
+            if (startPacketIndex < 0 && range.HasValue && audios.Count > 0 && ext is not ".mp4" and not ".mov" and not ".m4v" && videoStartMs != startMs)
+            {
+                // MKV / TS / WebM など edit list のないコンテナでは、映像がキーフレームから始まるのに
+                // 音声だけ指定位置から始めると、先頭が無音になり映像とずれる。音声も同じキーフレームから
+                // 始め、長さも開始位置から末尾まで取り直す (早く始まった分だけ終わりも遅くする)。
+                audioStartMs = videoStartMs;
+                audioLengthMs = AdjustLosslessAudioLengthMs(videoStartMs, endMs, audios[0]);
+                WriteLog($"音声の開始位置も先行する I フレームに合わせました: 開始 {TimeText.FormatClockFromMs(startMs)} → {TimeText.FormatClockFromMs(videoStartMs)} (edit list のないコンテナでは、音声だけ指定位置から始めると先頭が無音になるため)。");
+            }
             var audioStartText = audioStartMs.ToString(CultureInfo.InvariantCulture);
             var audioLengthText = audioLengthMs.ToString(CultureInfo.InvariantCulture);
             audioBsfFilter = $"trim=start={audioStartText}:start_type=msec_pt:start_rel=1:end={audioLengthText}:end_type=dur_t_msec:trim_packets=1";
