@@ -895,6 +895,9 @@ internal sealed partial class MainForm : Form
         _segmentList.MouseDown += (sender, e) => SegmentListMouseDownForDrag(e);
         _segmentList.MouseUp += (_, _) => UpdateSegmentStableSelection();
         _segmentList.MouseMove += (sender, e) => SegmentListMouseMoveForDrag(e);
+        _segmentList.MouseMove += (sender, e) => SegmentListMouseMoveForShiftTip(e);
+        _segmentShiftTipTimer.Tick += (_, _) => ShowSegmentShiftTip();
+        _segmentList.MouseLeave += (sender, e) => HideSegmentShiftTip();
         _segmentList.DragOver += (sender, e) => SegmentListDragOver(e);
         _segmentList.DragDrop += (sender, e) => SegmentListDragDrop(e);
         _segmentList.DragLeave += (_, _) => ClearSegmentDropFeedback();

@@ -1850,7 +1850,7 @@ internal sealed partial class MainForm
     /// I / P フレームまでで測ることで、開始側と終了側のどちらの参照切れも防ぐ。
     /// 調べられなければ null を返す (呼び出し側は従来の方法を使う)。
     /// </summary>
-    private (long VideoStartMs, long VideoLengthMs, long ContentStartMs, long StartPacketIndex, long EndPacketIndex, long FrameDurationMs)? AdjustLosslessVideoRangeMs(long startMs, long endMs)
+    private (long VideoStartMs, long VideoLengthMs, long ContentStartMs, long StartPacketIndex, long EndPacketIndex, long FrameDurationMs)? AdjustLosslessVideoRangeMs(long startMs, long endMs, bool quiet = false)
     {
         if (_probe == null || _videoStreams.Count == 0 || _inputPath.Length == 0) return null;
         var key = (_inputPath, startMs, endMs);
@@ -1925,11 +1925,11 @@ internal sealed partial class MainForm
                         // ContentStartMs は、実際に書き出される先頭フレームの位置 (映像の先頭
                         // パケット起点)。番組情報の移植が、映像の内容に合わせた配置に使う。
                         result = (videoStartMs, length, firstExportedMs - videoFirstAppMs, -1, -1, 0);
-                        if (firstExportedMs != startMs)
+                        if (!quiet && firstExportedMs != startMs)
                         {
                             WriteLog($"映像の開始位置を先行する I フレームに合わせて調整しました: 開始 {TimeText.FormatClockFromMs(startMs)} → {TimeText.FormatClockFromMs(firstExportedMs)} (先頭のフレームの参照切れを防ぐため)。");
                         }
-                        if (lastAnchorMs < endMs)
+                        if (!quiet && lastAnchorMs < endMs)
                         {
                             WriteLog($"映像の終了位置を末尾の参照フレームに合わせて調整しました: 終了 {TimeText.FormatClockFromMs(endMs)} → {TimeText.FormatClockFromMs(lastAnchorMs)} (末尾の B フレームの参照切れを防ぐため)。");
                         }

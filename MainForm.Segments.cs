@@ -47,6 +47,19 @@ internal sealed partial class MainForm
     // 区間のコピー・貼り付け用の控え (アプリ内だけのクリップボード)。結合はコピー範囲の中での相対関係に直して持つ。
     private readonly List<Segment> _segmentClipboard = new();
 
+    // 無劣化出力で開始・終了がずれる区間の時刻を赤色で示すための色。
+    private static readonly Color LosslessShiftFore = Color.FromArgb(255, 120, 120);
+    // 区間一覧の各行に対応する、無劣化出力での開始・終了のずれ。該当しない行は null。
+    private readonly List<(long ActualStartMs, long ActualEndMs, long StartShiftMs, long EndShiftMs)?> _segmentLosslessShifts = new();
+    // 赤い時刻の上にマウスがあるときだけ、ずれの内容を出すためのツールチップ。
+    // ToolTip の表示はマウス移動のタイミングに左右されるため、遅延タイマーで文面と位置を決めてから Show する。
+    private readonly ToolTip _segmentShiftToolTip = new() { AutoPopDelay = 30000, InitialDelay = 300 };
+    private readonly System.Windows.Forms.Timer _segmentShiftTipTimer = new() { Interval = 300 };
+    private int _segmentShiftTipIndex = -1;
+    private int _segmentShiftTipPart; // 0 = なし、1 = 開始時刻、2 = 終了時刻
+    private string? _segmentShiftTipPendingText;
+    private Point _segmentShiftTipPendingPoint;
+
     private sealed class SegmentUndoEntry
     {
         public string Description = "";
@@ -345,8 +358,10 @@ internal sealed partial class MainForm
     private void RefreshSegmentList()
     {
         if (_segmentList == null) return;
+        HideSegmentShiftTip();
         _segmentList.BeginUpdate();
         _segmentList.Items.Clear();
+        _segmentLosslessShifts.Clear();
         for (var i = 0; i < _segments.Count; i++)
         {
             var segment = _segments[i];
@@ -360,6 +375,7 @@ internal sealed partial class MainForm
             var lengthText = frameCount >= 0 ? $"{TimeText.FormatClockFromMs(length)} / {frameCount}f" : TimeText.FormatClockFromMs(length);
             var text = $"{numberText}{TimeText.FormatClockFromMs(segment.StartMs)} - {TimeText.FormatClockFromMs(segment.EndMs)}   ({lengthText}){clipText}";
             _segmentList.Items.Add(text);
+            _segmentLosslessShifts.Add(GetSegmentLosslessShift(segment, i));
         }
         _segmentList.EndUpdate();
         _segmentStableSelection = Array.Empty<int>();
@@ -425,10 +441,15 @@ internal sealed partial class MainForm
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
             textX += 38;
         }
-        var timesText = $"{TimeText.FormatClockFromMs(segment.StartMs)} - {TimeText.FormatClockFromMs(segment.EndMs)}";
-        var timesWidth = TextRenderer.MeasureText(e.Graphics, timesText, _segmentList.Font, measureSize, drawFlags).Width;
-        TextRenderer.DrawText(e.Graphics, timesText, _segmentList.Font, new Rectangle(textX, cardBounds.Y, timesWidth, cardBounds.Height), Color.FromArgb(239, 238, 244), drawFlags);
-        textX += timesWidth;
+        var (startRect, sepRect, endRect, startText, sepText, endText) = GetSegmentTimeTextParts(e.Graphics, e.Index, e.Bounds);
+        var shift = e.Index < _segmentLosslessShifts.Count ? _segmentLosslessShifts[e.Index] : null;
+        var normalTimeFore = Color.FromArgb(239, 238, 244);
+        var startFore = shift.HasValue && Math.Abs(shift.Value.StartShiftMs) > 2 ? LosslessShiftFore : normalTimeFore;
+        var endFore = shift.HasValue && Math.Abs(shift.Value.EndShiftMs) > 100 ? LosslessShiftFore : normalTimeFore;
+        TextRenderer.DrawText(e.Graphics, startText, _segmentList.Font, startRect, startFore, drawFlags);
+        TextRenderer.DrawText(e.Graphics, sepText, _segmentList.Font, sepRect, normalTimeFore, drawFlags);
+        TextRenderer.DrawText(e.Graphics, endText, _segmentList.Font, endRect, endFore, drawFlags);
+        textX = endRect.Right;
         var frameCount = GetSegmentFrameCount(segment);
         var lengthText = frameCount >= 0
             ? $" ({TimeText.FormatClockFromMs(segment.EndMs - segment.StartMs)} / {frameCount}f)"
@@ -453,6 +474,122 @@ internal sealed partial class MainForm
         }
         e.Graphics.SmoothingMode = previousSmoothing;
         DrawSegmentDropFeedbackInItem(e, bounds, cardBounds);
+    }
+
+    /// <summary>
+    /// 区間の無劣化出力での開始・終了のずれを返す。赤色表示の対象でない区間は null。
+    /// ずれは出力時と同じ範囲調整 (AdjustLosslessVideoRangeMs) の結果から求め、ログには出さない。
+    /// 結合グループとクリッピング付き区間は再エンコードになるため、速度変更時と同様に対象外。
+    /// MP4 系は編集リストで先頭の余分な部分が隠れるため、対象外。
+    /// </summary>
+    private (long ActualStartMs, long ActualEndMs, long StartShiftMs, long EndShiftMs)? GetSegmentLosslessShift(Segment segment, int index)
+    {
+        if (GetSegmentGroupSize(index) != 1 || segment.HasClipping) return null;
+        if (Math.Abs(GetSelectedSpeed() - 1.0) >= 0.000001) return null;
+        if (GetSourceContainerExtension() is ".mp4" or ".mov" or ".m4v") return null;
+        var range = AdjustLosslessVideoRangeMs(segment.StartMs, segment.EndMs, quiet: true);
+        if (!range.HasValue) return null;
+        var actualStartMs = range.Value.VideoStartMs;
+        var actualEndMs = actualStartMs + range.Value.VideoLengthMs;
+        return (actualStartMs, actualEndMs, segment.StartMs - actualStartMs, actualEndMs - segment.EndMs);
+    }
+
+    /// <summary>区間一覧の 1 行の中で、開始時刻・区切り・終了時刻の文字の位置と文面を返す。描画とツールチップの当たり判定で共通に使う。</summary>
+    private (Rectangle StartRect, Rectangle SepRect, Rectangle EndRect, string StartText, string SepText, string EndText) GetSegmentTimeTextParts(Graphics g, int index, Rectangle itemBounds)
+    {
+        var segment = _segments[index];
+        var bounds = itemBounds;
+        if (index > 0 && IsSegmentGroupStart(index))
+        {
+            bounds = new Rectangle(bounds.X, bounds.Y + SegmentGroupGap, bounds.Width, bounds.Height - SegmentGroupGap);
+        }
+        var isGroupStart = IsSegmentGroupStart(index);
+        var nextIsJoined = index + 1 < _segments.Count && _segments[index + 1].JoinWithPrevious;
+        var cardBounds = new Rectangle(
+            bounds.X + 2,
+            bounds.Y + (isGroupStart ? 2 : 0),
+            Math.Max(10, bounds.Width - 4),
+            Math.Max(10, bounds.Height - (isGroupStart ? 2 : 0) - (nextIsJoined ? 0 : 2)));
+        var indent = GetSegmentGroupPosition(index) * SegmentGroupIndent;
+        var textX = cardBounds.X + 10 + indent;
+        if (GetSegmentGroupSize(index) >= 2) textX += 38;
+        var drawFlags = TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding;
+        var measureSize = new Size(int.MaxValue, cardBounds.Height);
+        var startText = TimeText.FormatClockFromMs(segment.StartMs);
+        var sepText = " - ";
+        var endText = TimeText.FormatClockFromMs(segment.EndMs);
+        var startWidth = TextRenderer.MeasureText(g, startText, _segmentList.Font, measureSize, drawFlags).Width;
+        var sepWidth = TextRenderer.MeasureText(g, sepText, _segmentList.Font, measureSize, drawFlags).Width;
+        var endWidth = TextRenderer.MeasureText(g, endText, _segmentList.Font, measureSize, drawFlags).Width;
+        var startRect = new Rectangle(textX, cardBounds.Y, startWidth, cardBounds.Height);
+        var sepRect = new Rectangle(textX + startWidth, cardBounds.Y, sepWidth, cardBounds.Height);
+        var endRect = new Rectangle(textX + startWidth + sepWidth, cardBounds.Y, endWidth, cardBounds.Height);
+        return (startRect, sepRect, endRect, startText, sepText, endText);
+    }
+
+    /// <summary>赤い時刻の上にマウスがあるときに出す、ずれの内容。赤くない部分は null。</summary>
+    private static string? GetSegmentShiftTipText((long ActualStartMs, long ActualEndMs, long StartShiftMs, long EndShiftMs) shift, int part)
+    {
+        if (part == 1 && Math.Abs(shift.StartShiftMs) > 2)
+        {
+            var sec = (Math.Abs(shift.StartShiftMs) / 1000.0).ToString("0.000", CultureInfo.InvariantCulture);
+            return shift.StartShiftMs > 0
+                ? $"無劣化では {TimeText.FormatClockFromMs(shift.ActualStartMs)} から始まる ({sec}秒早い)"
+                : $"無劣化では {TimeText.FormatClockFromMs(shift.ActualStartMs)} から始まる ({sec}秒遅い)";
+        }
+        if (part == 2 && Math.Abs(shift.EndShiftMs) > 100)
+        {
+            var sec = (Math.Abs(shift.EndShiftMs) / 1000.0).ToString("0.000", CultureInfo.InvariantCulture);
+            return shift.EndShiftMs > 0
+                ? $"無劣化では {TimeText.FormatClockFromMs(shift.ActualEndMs)} で終わる ({sec}秒長い)"
+                : $"無劣化では {TimeText.FormatClockFromMs(shift.ActualEndMs)} で終わる ({sec}秒短い)";
+        }
+        return null;
+    }
+
+    private void SegmentListMouseMoveForShiftTip(MouseEventArgs e)
+    {
+        if (_segmentList == null) return;
+        var index = _segmentList.IndexFromPoint(e.Location);
+        var part = 0;
+        string? text = null;
+        if (index >= 0 && index < _segments.Count && index < _segmentLosslessShifts.Count)
+        {
+            var shift = _segmentLosslessShifts[index];
+            if (shift.HasValue)
+            {
+                using var g = _segmentList.CreateGraphics();
+                var (startRect, _, endRect, _, _, _) = GetSegmentTimeTextParts(g, index, _segmentList.GetItemRectangle(index));
+                if (Math.Abs(shift.Value.StartShiftMs) > 2 && startRect.Contains(e.Location)) part = 1;
+                else if (Math.Abs(shift.Value.EndShiftMs) > 100 && endRect.Contains(e.Location)) part = 2;
+                if (part != 0) text = GetSegmentShiftTipText(shift.Value, part);
+            }
+        }
+        if (index == _segmentShiftTipIndex && part == _segmentShiftTipPart) return;
+        _segmentShiftTipIndex = index;
+        _segmentShiftTipPart = part;
+        _segmentShiftTipTimer.Stop();
+        _segmentShiftToolTip.Hide(_segmentList);
+        if (text == null) return;
+        _segmentShiftTipPendingText = text;
+        _segmentShiftTipPendingPoint = new Point(e.X + 16, e.Y + 18);
+        _segmentShiftTipTimer.Start();
+    }
+
+    private void ShowSegmentShiftTip()
+    {
+        _segmentShiftTipTimer.Stop();
+        if (_segmentList == null || _segmentShiftTipPendingText == null) return;
+        _segmentShiftToolTip.Show(_segmentShiftTipPendingText, _segmentList, _segmentShiftTipPendingPoint, 30000);
+    }
+
+    private void HideSegmentShiftTip()
+    {
+        _segmentShiftTipIndex = -1;
+        _segmentShiftTipPart = 0;
+        _segmentShiftTipPendingText = null;
+        _segmentShiftTipTimer.Stop();
+        if (_segmentList != null) _segmentShiftToolTip.Hide(_segmentList);
     }
 
     /// <summary>角丸の四角形のパスを作る。</summary>
