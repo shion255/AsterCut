@@ -774,6 +774,50 @@ internal sealed partial class MainForm
         }
         if (_prevKeyframeLabel.Text != prevText) _prevKeyframeLabel.Text = prevText;
         if (_nextKeyframeLabel.Text != nextText) _nextKeyframeLabel.Text = nextText;
+        LayoutPreviewPositionRow();
+    }
+
+    /// <summary>
+    /// 再生位置の行 (直前キーフレーム・位置・直後キーフレーム) の幅を、表示する文字数に合わせて配り直す。
+    /// 位置の文字列は総フレーム数が5桁以上になると固定幅に収まらず末尾が切れるため、
+    /// そのファイルで一番長くなる形を測って必要な幅を求め、行全体をプレビュー列の中で中央に置く。
+    /// キーフレーム表示が無いときは、その分も位置表示に回す。
+    /// </summary>
+    private void LayoutPreviewPositionRow()
+    {
+        try
+        {
+            if (_prevKeyframeLabel == null || _nextKeyframeLabel == null || _previewPositionLabel == null) return;
+            if (_mpvHostPanelHomeBounds.Width <= 0) return;
+            var totalFrames = _frameTimesUs?.Length ?? 0;
+            var flankWidth = 0;
+            if (_settings.ShowKeyframesOnSeekBar && totalFrames > 0)
+            {
+                var lastIndex = totalFrames - 1;
+                flankWidth = Math.Max(
+                    TextRenderer.MeasureText($"◀ {lastIndex}f", _prevKeyframeLabel.Font).Width,
+                    TextRenderer.MeasureText($"{lastIndex}f ▶", _nextKeyframeLabel.Font).Width) + 2;
+            }
+            var durationMs = GetPreviewDurationMs();
+            var durationText = durationMs > 0 ? TimeText.FormatClockFromMs(durationMs) : "--:--:--.---";
+            var centerSample = totalFrames > 0
+                ? $"{durationText} / {durationText}  ({totalFrames}f / {totalFrames}f)"
+                : $"{durationText} / {durationText}";
+            var centerWidth = TextRenderer.MeasureText(centerSample, _previewPositionLabel.Font).Width + 4;
+            const int gap = 4;
+            var rowWidth = Math.Min(_mpvHostPanelHomeBounds.Width - 8, flankWidth * 2 + gap * 2 + centerWidth);
+            centerWidth = rowWidth - flankWidth * 2 - gap * 2;
+            var rowLeft = _mpvHostPanelHomeBounds.Left + (_mpvHostPanelHomeBounds.Width - rowWidth) / 2;
+            var top = _previewPositionLabel.Top;
+            var height = _previewPositionLabel.Height;
+            if (_prevKeyframeLabel.Left != rowLeft || _prevKeyframeLabel.Width != flankWidth)
+                _prevKeyframeLabel.SetBounds(rowLeft, top, flankWidth, height);
+            if (_previewPositionLabel.Left != rowLeft + flankWidth + gap || _previewPositionLabel.Width != centerWidth)
+                _previewPositionLabel.SetBounds(rowLeft + flankWidth + gap, top, centerWidth, height);
+            if (_nextKeyframeLabel.Left != rowLeft + flankWidth + gap + centerWidth + gap || _nextKeyframeLabel.Width != flankWidth)
+                _nextKeyframeLabel.SetBounds(rowLeft + flankWidth + gap + centerWidth + gap, top, flankWidth, height);
+        }
+        catch { /* 配置の失敗は無視する */ }
     }
 
     /// <summary>

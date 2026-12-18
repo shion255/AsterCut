@@ -1955,6 +1955,8 @@ internal sealed partial class MainForm : Form
         {
             _mpvHostPanelHomeBounds = new Rectangle(panelBase.Left, panelBase.Top, panelBase.Width + extra.Width, panelBase.Height + extra.Height);
         }
+        // 再生位置の行は基準幅に戻されてしまうため、文字数に合わせた配分を掛け直す。
+        LayoutPreviewPositionRow();
     }
 
     /// <summary>映像パネルを、ポップアップから戻すときの位置・大きさ (現在のレイアウトどおり) にする。</summary>
