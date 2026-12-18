@@ -3179,7 +3179,13 @@ internal sealed partial class MainForm
                 : $"区間 {segmentIndex + 1}/{_segments.Count} を無劣化で抽出: {TimeText.FormatClockFromMs(startMs)} → {TimeText.FormatClockFromMs(endMs)}",
             Arguments = cutArguments.ToArray(),
             VerifyPath = outputPath,
+            // MP4 系は edit list がキーフレームからの先行分を隠すため、ffprobe の出力時間は
+            // 区間の長さになる。先行分まで含めた映像の長さを期待時間にすると、先行分が
+            // 許容差を超えたときに正しい出力でも検証失敗になる。edit list のないコンテナは
+            // 音声もキーフレームから始まって先行分がそのまま再生時間に入るため、そちらは
+            // 映像の長さと区間の長さの大きい方を期待時間にする。
             ExpectedDurationMs = !segmentVideoReencoded && !speedChanged
+                && Path.GetExtension(outputPath).ToLowerInvariant() is not ".mp4" and not ".mov" and not ".m4v"
                 ? Math.Max((long)Math.Round((endMs - startMs) / speedValue), losslessVideoLengthMs)
                 : (long)Math.Round((endMs - startMs) / speedValue),
             VerificationKind = "single-cut-output",
